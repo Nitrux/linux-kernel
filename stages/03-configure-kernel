@@ -33,6 +33,7 @@ fi
 # -- Resolve compiler-dependent options with the same LLVM toolchain used to build.
 
 make LLVM=1 LLVM_IAS=1 olddefconfig
+make LLVM=1 LLVM_IAS=1 rustavailable
 
 case "$KERNEL_VARIANT" in
     x86-64-v3)
@@ -87,9 +88,11 @@ scripts/config -e SCHED_CLASS_EXT
 scripts/config -e I2C_CHARDEV
 scripts/config -d AMD_PRIVATE_COLOR
 scripts/config -d NOVA_CORE
+scripts/config -e DRM_PANIC_SCREEN_QR_CODE --set-str DRM_PANIC_SCREEN qr_code
 scripts/config -e LRU_GEN -e LRU_GEN_ENABLED -d LRU_GEN_STATS
 scripts/config -d TRANSPARENT_HUGEPAGE_MADVISE -e TRANSPARENT_HUGEPAGE_ALWAYS
 scripts/config -e PER_VMA_LOCK -d PER_VMA_LOCK_STATS
+scripts/config -e DEFERRED_STRUCT_PAGE_INIT
 scripts/config -e DAMON -e DAMON_VADDR -e DAMON_DBGFS -e DAMON_SYSFS -e DAMON_PADDR -e DAMON_RECLAIM -e DAMON_LRU_SORT
 scripts/config -e ACPI_CALL -m LENOVO_WMI_EVENTS -m LENOVO_WMI_HELPERS -m LENOVO_WMI_GAMEZONE -m LENOVO_WMI_TUNING -m MSI_WMI_PLATFORM
 scripts/config --set-val MODULE_COMPRESS_ZSTD_LEVEL 19 -e MODULE_COMPRESS_ZSTD_ULTRA --set-val MODULE_COMPRESS_ZSTD_LEVEL_ULTRA 22 --set-val ZSTD_COMP_VAL 22

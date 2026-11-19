@@ -80,6 +80,7 @@ if [ "${SKIP_BUILD_DEPS:-0}" != "1" ] && command -v apt-get >/dev/null 2>&1; the
     "${APT[@]}" install -y --no-install-recommends \
         bc \
         bison \
+        bindgen \
         build-essential \
         clang \
         cpio \
@@ -96,12 +97,15 @@ if [ "${SKIP_BUILD_DEPS:-0}" != "1" ] && command -v apt-get >/dev/null 2>&1; the
         lld \
         llvm \
         patch \
+        pahole \
         rsync \
+        rustc \
         openssl \
         sbsigntool \
         wget \
         zstd \
         xz-utils
+    "${APT[@]}" install -y --no-install-recommends "rust-src=$(dpkg-query -W -f='${Version}' rustc)"
 fi
 
 
