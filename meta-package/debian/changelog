@@ -1,3 +1,9 @@
+linux-nitrux-amd64 (0.0.0-2) unstable; urgency=low
+
+  * Ship the kernel Secure Boot certificate in a shared package.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Thu, 19 Nov 2026 06:19:24 -0600
+
 linux-nitrux-amd64 (0.0.0-1) unstable; urgency=low
 
   * Update the kernel to 7.3.3 and import upstream configuration and patch changes.

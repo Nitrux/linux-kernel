@@ -99,6 +99,15 @@ for relationship in Conflicts Replaces; do
         printf '%s: %s\n' "$relationship" "$conflicting_image_package" >> "$control_file"
     fi
 done
+certificate_package_name="nitrux-sb-cert"
+certificate_package_version="${KERNEL_CERTIFICATE_PKG_VERSION:-1}"
+certificate_dependency="${certificate_package_name} (= ${certificate_package_version})"
+if grep -q '^Depends:' "$control_file"; then
+    sed -i "s/^Depends:[[:space:]]*/Depends: ${certificate_dependency}, /" "$control_file"
+else
+    printf 'Depends: %s\n' "$certificate_dependency" >> "$control_file"
+fi
+
 signed_image="$work_dir/vmlinuz.signed"
 
 echo "Signing kernel image: ${kernel_image##*/}"
@@ -126,12 +135,29 @@ fi
 
 # -- Ship the public kernel certificate so the installer can enroll it through MOK.
 
-kernel_certificate="$payload_dir/usr/share/nitrux/secure-boot/kernel.cer"
-install -m 0755 -d "$(dirname "$kernel_certificate")"
+certificate_payload="$work_dir/certificate"
+kernel_certificate="$certificate_payload/usr/share/nitrux/secure-boot/kernel.cer"
+install -m 0755 -d "$certificate_payload/DEBIAN" "$(dirname "$kernel_certificate")"
 openssl x509 \
     -in "$SECURE_BOOT_CERT" \
     -outform DER \
     -out "$kernel_certificate"
+cat > "$certificate_payload/DEBIAN/control" <<CONTROL
+Package: $certificate_package_name
+Version: $certificate_package_version
+Architecture: all
+Maintainer: Uri Herrera <uri_herrera@nxos.org>
+Section: kernel
+Priority: optional
+Description: Nitrux kernel Secure Boot certificate
+ Public certificate used to verify Nitrux kernel images.
+CONTROL
+(
+    cd "$certificate_payload"
+    md5sum usr/share/nitrux/secure-boot/kernel.cer > DEBIAN/md5sums
+)
+dpkg-deb --build --root-owner-group "$certificate_payload" \
+    "$WORK_DIR/${certificate_package_name}_${certificate_package_version}_all.deb" >/dev/null
 
 
 # -- The kernel image changed after extraction, so refresh the package checksums.

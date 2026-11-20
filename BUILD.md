@@ -36,7 +36,8 @@ SECURE_BOOT_CERT="$PWD/secure-boot/kernel/db.crt" \
 ```
 
   - This key signs in-tree modules and can also be used when building matching external modules. It is separate from the EFI image signing key.
-- The public kernel certificate is included in each image package at `/usr/share/nitrux/secure-boot/kernel.cer`.
+- The `nitrux-sb-cert` package contains the public kernel certificate at `/usr/share/nitrux/secure-boot/kernel.cer`.
+  - Each image package depends on the certificate package built with it. Set `KERNEL_CERTIFICATE_PKG_VERSION` to a new Debian package version whenever the signing certificate changes; images built with different certificate package versions cannot be installed together.
 - During a kernel Secure Boot key migration, set `SECURE_BOOT_LEGACY_KEY` and `SECURE_BOOT_LEGACY_CERT` to the old kernel EFI key pair. The packaged kernel receives both signatures until the old certificate is no longer enrolled.
 
 Build the Zen 4/Zen 5 package set with:
