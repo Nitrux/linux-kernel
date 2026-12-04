@@ -1,3 +1,11 @@
+linux-nitrux-amd64 (0.0.0-9) unstable; urgency=low
+
+  * Report devices in IOMMU identity domains, identifying AMD GPUs.
+  * Show TPM boot-authority subjects, fingerprints, and Nitrux certificate matches.
+  * Add firmware hints for missing authority measurements without relaxing checks.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Fri, 04 Dec 2026 15:37:23 -0600
+
 linux-nitrux-amd64 (0.0.0-8) unstable; urgency=low
 
   * Require the persistent module signing key and validate the resolved boot security configuration.

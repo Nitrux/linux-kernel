@@ -121,9 +121,23 @@ class Checks:
     def iommu(self):
         groups = list(self.path("/sys/kernel/iommu_groups").glob("*/type"))
         types = {group: group.read_text().strip() for group in groups}
+        bypass = [group.parent for group, value in types.items() if value == "identity"]
+        for group in sorted(bypass):
+            devices = sorted((group / "devices").glob("*"))
+            if not devices:
+                print(f"[INFO] IOMMU group {group.name} identity domain: device information unavailable")
+            for device in devices:
+                fields = {}
+                for name in ["vendor", "device", "class"]:
+                    try:
+                        fields[name] = (device / name).read_text().strip().lower()
+                    except OSError:
+                        fields[name] = "unknown"
+                label = "AMD GPU" if fields["vendor"] == "0x1002" and fields["class"].startswith("0x03") else "device"
+                print(f"[INFO] IOMMU group {group.name} identity domain: {device.name} ({label}; "
+                      f"vendor={fields['vendor']}, device={fields['device']}, class={fields['class']})")
         self.require(any(value in {"DMA", "DMA-FQ"} for value in types.values()), "no translated DMA domains found")
-        bypass = [str(group.parent.name) for group, value in types.items() if value == "identity"]
-        self.require(not bypass, "identity domains need investigation: IOMMU groups " + ", ".join(bypass))
+        self.require(not bypass, "identity domains need investigation: IOMMU groups " + ", ".join(group.name for group in bypass))
 
     def boot_files(self):
         with tempfile.TemporaryDirectory(prefix="nitrux-efi-check-") as temporary:
@@ -161,6 +175,49 @@ class Checks:
             self.require(filename != "(builtin)", f"unexpected built-in module in /proc/modules: {name}")
             verify_module(self.path(filename), certificate, self.run)
 
+    def report_authorities(self, events):
+        records = [event for event in events if event.get("PCRIndex") == 7
+                   and event.get("EventType") == "EV_EFI_VARIABLE_AUTHORITY"]
+        if not records:
+            print("[INFO] TPM PCR 7 contains no boot-authority events")
+            print("[HINT] Check that firmware Secure Boot policy enforces image signature verification; "
+                  "an enabled Secure Boot flag alone does not explain the missing authority measurements.")
+            try:
+                vendor = self.text("/sys/class/dmi/id/board_vendor").lower()
+            except OSError:
+                vendor = ""
+            if "micro-star" in vendor or "msi" in vendor:
+                print("[HINT] On MSI firmware, check 'Secure Boot Preset' for 'Maximum Security', "
+                      "or 'Image Execution Policy' for 'Deny Execute', where available.")
+        authorities = set()
+        for event in records:
+            payload = event.get("Event", {})
+            self.require(isinstance(payload, dict), "invalid TPM authority event")
+            try:
+                # VariableData starts with the 16-byte EFI signature-owner GUID.
+                authority = bytes.fromhex(str(payload.get("VariableData", "")).removeprefix("0x"))[16:]
+            except ValueError:
+                print("[INFO] TPM PCR 7 authority has unreadable hexadecimal data")
+                continue
+            if authority in authorities:
+                continue
+            authorities.add(authority)
+            subject = "not a readable X.509 certificate (may be a hash or invalid data)"
+            if authority:
+                try:
+                    with tempfile.TemporaryDirectory(prefix="nitrux-authority-check-") as temporary:
+                        certificate = Path(temporary) / "authority.der"
+                        certificate.write_bytes(authority)
+                        output = self.run(["openssl", "x509", "-inform", "DER", "-in", str(certificate),
+                                           "-noout", "-subject", "-nameopt", "RFC2253"])
+                        subject = " ".join(output.decode(errors="replace").splitlines()) or subject
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    pass
+            matches = [name for name, certificate in self.certificates.items() if certificate == authority]
+            identity = "matches Nitrux " + ", ".join(matches) if matches else "does not match a loaded Nitrux boot certificate"
+            print(f"[INFO] TPM PCR 7 authority: {subject}; SHA-256={hashlib.sha256(authority).hexdigest()}; {identity}")
+        return authorities
+
     def measured_boot(self):
         import yaml
         self.require(self.text("/sys/class/tpm/tpm0/tpm_version_major") == "2", "TPM 2.0 is required")
@@ -174,6 +231,7 @@ class Checks:
         events = log["events"]
         self.require(isinstance(events, list) and all(isinstance(event, dict) for event in events),
                      "TPM log contains no valid event list")
+        authorities = self.report_authorities(events)
         for pcr in [4, 7, 8, 9]:
             self.require(any(event.get("PCRIndex") == pcr and event.get("EventType") != "EV_NO_ACTION" for event in events),
                          f"PCR {pcr} measurements are missing")
@@ -183,18 +241,10 @@ class Checks:
         files = " ".join(str(event.get("Event", "")) for event in events if event.get("PCRIndex") == 9)
         self.require(f"vmlinuz-{self.release}" in files and f"initrd.img-{self.release}" in files,
                      "kernel and initramfs file measurements are missing")
-        authorities = set()
-        for event in events:
-            if event.get("PCRIndex") == 7 and event.get("EventType") == "EV_EFI_VARIABLE_AUTHORITY":
-                payload = event.get("Event", {})
-                self.require(isinstance(payload, dict), "invalid TPM authority event")
-                data = payload.get("VariableData", "")
-                try:
-                    authorities.add(bytes.fromhex(str(data).removeprefix("0x"))[16:])
-                except ValueError:
-                    continue
+        missing = [name for name, certificate in self.certificates.items() if certificate not in authorities]
         self.require(len(self.certificates) == 2 and set(self.certificates.values()) <= authorities,
-                     "TPM authority events do not identify both Nitrux boot signing certificates")
+                     "TPM authority events do not identify both Nitrux boot signing certificates"
+                     + ("; missing: " + ", ".join(missing) if missing else ""))
         replay = log["pcrs"]["sha256"]
         live = parse(self.run(["tpm2_pcrread", "sha256:4,7,8,9"]))["sha256"]
         def digest(value):
