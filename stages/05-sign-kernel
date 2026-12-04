@@ -13,8 +13,6 @@ WORK_DIR="${KERNEL_WORK_DIR:-$ROOT_DIR/work}"
 
 SECURE_BOOT_KEY="${SECURE_BOOT_KEY:-}"
 SECURE_BOOT_CERT="${SECURE_BOOT_CERT:-}"
-SECURE_BOOT_LEGACY_KEY="${SECURE_BOOT_LEGACY_KEY:-}"
-SECURE_BOOT_LEGACY_CERT="${SECURE_BOOT_LEGACY_CERT:-}"
 
 if [ -z "$SECURE_BOOT_KEY" ] || [ -z "$SECURE_BOOT_CERT" ]; then
     echo "Error: SECURE_BOOT_KEY and SECURE_BOOT_CERT must point to the Secure Boot signing credentials."
@@ -22,17 +20,7 @@ if [ -z "$SECURE_BOOT_KEY" ] || [ -z "$SECURE_BOOT_CERT" ]; then
     exit 1
 fi
 
-if [ -n "$SECURE_BOOT_LEGACY_KEY" ] || [ -n "$SECURE_BOOT_LEGACY_CERT" ]; then
-    if [ -z "$SECURE_BOOT_LEGACY_KEY" ] || [ -z "$SECURE_BOOT_LEGACY_CERT" ]; then
-        echo "Error: SECURE_BOOT_LEGACY_KEY and SECURE_BOOT_LEGACY_CERT must be supplied together."
-        exit 1
-    fi
-fi
-
-required_files=("$SECURE_BOOT_KEY" "$SECURE_BOOT_CERT")
-if [ -n "$SECURE_BOOT_LEGACY_KEY" ]; then
-    required_files+=("$SECURE_BOOT_LEGACY_KEY" "$SECURE_BOOT_LEGACY_CERT")
-fi
+required_files=("$SECURE_BOOT_KEY" "$SECURE_BOOT_CERT" "${KERNEL_MODULE_SIGNING_KEY:?KERNEL_MODULE_SIGNING_KEY is required}")
 
 for required_file in "${required_files[@]}"; do
     if [ ! -r "$required_file" ]; then
@@ -42,9 +30,6 @@ for required_file in "${required_files[@]}"; do
 done
 
 required_commands=(dpkg-deb openssl sbsign sbverify)
-if [ -n "$SECURE_BOOT_LEGACY_KEY" ]; then
-    required_commands+=(sbattach)
-fi
 
 for required_command in "${required_commands[@]}"; do
     if ! command -v "$required_command" >/dev/null 2>&1; then
@@ -100,7 +85,7 @@ for relationship in Conflicts Replaces; do
     fi
 done
 certificate_package_name="nitrux-sb-cert"
-certificate_package_version="${KERNEL_CERTIFICATE_PKG_VERSION:-1}"
+certificate_package_version="${KERNEL_CERTIFICATE_PKG_VERSION:-2}"
 certificate_dependency="${certificate_package_name} (= ${certificate_package_version})"
 if grep -q '^Depends:' "$control_file"; then
     sed -i "s/^Depends:[[:space:]]*/Depends: ${certificate_dependency}, /" "$control_file"
@@ -119,20 +104,6 @@ sbsign \
 mv -f "$signed_image" "$kernel_image"
 sbverify --cert "$SECURE_BOOT_CERT" "$kernel_image" >/dev/null
 
-if [ -n "$SECURE_BOOT_LEGACY_KEY" ]; then
-    legacy_signature="$work_dir/vmlinuz.legacy.sig"
-    sbsign \
-        --key "$SECURE_BOOT_LEGACY_KEY" \
-        --cert "$SECURE_BOOT_LEGACY_CERT" \
-        --detached \
-        --output "$legacy_signature" \
-        "$kernel_image"
-    sbattach --attach "$legacy_signature" "$kernel_image"
-    sbverify --cert "$SECURE_BOOT_CERT" "$kernel_image" >/dev/null
-    sbverify --cert "$SECURE_BOOT_LEGACY_CERT" "$kernel_image" >/dev/null
-fi
-
-
 # -- Ship the public kernel certificate so the installer can enroll it through MOK.
 
 certificate_payload="$work_dir/certificate"
@@ -142,6 +113,14 @@ openssl x509 \
     -in "$SECURE_BOOT_CERT" \
     -outform DER \
     -out "$kernel_certificate"
+module_certificate="$certificate_payload/usr/share/nitrux/secure-boot/modules.cer"
+openssl x509 -in "$KERNEL_MODULE_SIGNING_KEY" -outform DER -out "$module_certificate"
+SRC_NAME="$(cat "$WORK_DIR/source-dir")"
+if ! cmp -s "$module_certificate" "$WORK_DIR/$SRC_NAME/certs/signing_key.x509"; then
+    echo "Error: the built kernel does not embed the supplied module signing certificate."
+    exit 1
+fi
+install -D -m 0755 "$ROOT_DIR/scripts/nitrux-eac-status" "$certificate_payload/usr/sbin/nitrux-eac-status"
 cat > "$certificate_payload/DEBIAN/control" <<CONTROL
 Package: $certificate_package_name
 Version: $certificate_package_version
@@ -149,12 +128,13 @@ Architecture: all
 Maintainer: Uri Herrera <uri_herrera@nxos.org>
 Section: kernel
 Priority: optional
-Description: Nitrux kernel Secure Boot certificate
- Public certificate used to verify Nitrux kernel images.
+Depends: python3, python3-yaml, mokutil, openssl, sbsigntool, kmod, tpm2-tools, zstd
+Description: Nitrux Secure Boot certificates and EACv2 diagnostics
+ Public kernel and module certificates with read-only boot integrity checks.
 CONTROL
 (
     cd "$certificate_payload"
-    md5sum usr/share/nitrux/secure-boot/kernel.cer > DEBIAN/md5sums
+    md5sum usr/share/nitrux/secure-boot/kernel.cer usr/share/nitrux/secure-boot/modules.cer usr/sbin/nitrux-eac-status > DEBIAN/md5sums
 )
 dpkg-deb --build --root-owner-group "$certificate_payload" \
     "$WORK_DIR/${certificate_package_name}_${certificate_package_version}_all.deb" >/dev/null

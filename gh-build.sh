@@ -12,7 +12,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 export DEBIAN_FRONTEND="${DEBIAN_FRONTEND:-noninteractive}"
 export UPSTREAM_FLAVOR="${UPSTREAM_FLAVOR:-cachyos}"
-export UPSTREAM_SUFFIX="${UPSTREAM_SUFFIX:--1}"
+export UPSTREAM_SUFFIX="${UPSTREAM_SUFFIX:--2}"
 export UPSTREAM_BASE_URL="${UPSTREAM_BASE_URL:-https://github.com/CachyOS/linux/releases/download}"
 export KERNEL_VARIANT="${KERNEL_VARIANT:-x86-64-v3}"
 case "$KERNEL_VARIANT" in
@@ -33,7 +33,7 @@ export KERNEL_WORK_DIR="${KERNEL_WORK_DIR:-$ROOT_DIR/work-$BUILD_NAME}"
 export KERNEL_OUTPUT_DIR="${KERNEL_OUTPUT_DIR:-$ROOT_DIR/output-$BUILD_NAME}"
 export KERNEL_LOCALVERSION="${KERNEL_LOCALVERSION:--nitrux${KERNEL_VARIANT_SUFFIX}}"
 export KERNEL_META_PACKAGE="linux-nitrux-amd64${KERNEL_VARIANT_SUFFIX}"
-export KERNEL_PKG_RELEASE="${KERNEL_PKG_RELEASE:-1nitrux1}"
+export KERNEL_PKG_RELEASE="${KERNEL_PKG_RELEASE:-1nitrux2}"
 export KERNEL_MAKE_JOBS="${KERNEL_MAKE_JOBS:-$(nproc)}"
 export KERNEL_LTO="${KERNEL_LTO:-thin}"
 export KERNEL_DEBUG_COMPRESSION="${KERNEL_DEBUG_COMPRESSION:-none}"
@@ -57,10 +57,12 @@ if [ -z "${SECURE_BOOT_KEY:-}" ] || [ -z "${SECURE_BOOT_CERT:-}" ]; then
     exit 1
 fi
 
-if [ -n "${KERNEL_MODULE_SIGNING_KEY:-}" ] && [ ! -r "$KERNEL_MODULE_SIGNING_KEY" ]; then
-    echo "Error: KERNEL_MODULE_SIGNING_KEY is not readable: $KERNEL_MODULE_SIGNING_KEY"
+if [ -z "${KERNEL_MODULE_SIGNING_KEY:-}" ] || [ ! -r "$KERNEL_MODULE_SIGNING_KEY" ]; then
+    echo "Error: KERNEL_MODULE_SIGNING_KEY must point to a readable persistent PEM bundle."
     exit 1
 fi
+
+export KERNEL_MODULE_SIGNING_KEY="$(readlink -f "$KERNEL_MODULE_SIGNING_KEY")"
 
 
 # -- Install build dependencies.

@@ -1,3 +1,44 @@
+linux-nitrux-amd64 (0.0.0-8) unstable; urgency=low
+
+  * Require the persistent module signing key and validate the resolved boot security configuration.
+  * Disable initramfs ACPI table overrides and ship the embedded module signing certificate.
+  * Package the read-only Nitrux EACv2 status checker.
+  * Build and validate both amd64 kernel variants in Actions.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Fri, 04 Dec 2026 00:47:40 -0600
+
+linux-nitrux-amd64 (0.0.0-7) unstable; urgency=low
+
+  * Remove internal installer and module signing notes from BUILD.md.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Thu, 03 Dec 2026 23:18:26 -0600
+
+linux-nitrux-amd64 (0.0.0-6) unstable; urgency=low
+
+  * Use a single Secure Boot signature for kernel images.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Thu, 03 Dec 2026 23:17:46 -0600
+
+linux-nitrux-amd64 (0.0.0-5) unstable; urgency=low
+
+  * Describe Secure Boot installation through Squiddy.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Thu, 03 Dec 2026 23:15:02 -0600
+
+linux-nitrux-amd64 (0.0.0-4) unstable; urgency=low
+
+  * Shorten the build instructions.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Thu, 03 Dec 2026 23:11:33 -0600
+
+linux-nitrux-amd64 (0.0.0-3) unstable; urgency=low
+
+  * Import the CachyOS 7.3.5-2 configuration, update packaging and GPU patches.
+  * Synchronize handheld configuration and pass module signing keys through CI.
+  * Document the current shim, certificate enrollment, and external module requirements.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Thu, 03 Dec 2026 23:09:03 -0600
+
 linux-nitrux-amd64 (0.0.0-2) unstable; urgency=low
 
   * Ship the kernel Secure Boot certificate in a shared package.

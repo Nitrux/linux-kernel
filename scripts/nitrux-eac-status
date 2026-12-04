@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright 2026 Nitrux Latinoamericana S.C. <hello@nxos.org>
+"""Read-only checks for Nitrux's EACv2 boot profile, independent of Epic's runtime."""
+
+import argparse
+import gzip
+import hashlib
+import lzma
+import os
+from pathlib import Path
+import re
+import shlex
+import struct
+import subprocess
+import tempfile
+
+GUID = "8be4df61-93ca-11d2-aa0d-00e098032b8c"
+REQUIRED = {"lockdown": "integrity", "module.sig_enforce": "1", "iommu.passthrough": "0",
+            "sysctl.kernel.kexec_load_disabled": "1"}
+LSMS = {"lockdown", "integrity", "bpf", "apparmor"}
+
+
+def command(arguments):
+    result = subprocess.run(arguments, capture_output=True, timeout=30)
+    if result.returncode:
+        raise ValueError(f"{arguments[0]} failed: {result.stderr.decode(errors='replace').strip()}")
+    return result.stdout
+
+
+def options(text):
+    return dict(word.split("=", 1) for word in shlex.split(text) if "=" in word)
+
+
+def fingerprints(listing):
+    values = re.findall(r"(?im)^\s*SHA1 Fingerprint:[ \t]*([0-9a-f:]+)[ \t]*$", listing)
+    return {value.replace(":", "").lower() for value in values if len(value.replace(":", "")) == 40}
+
+
+def certificate_der(path, run=command):
+    data = Path(path).read_bytes()
+    if data.startswith(b"-----BEGIN"):
+        return run(["openssl", "x509", "-in", str(path), "-outform", "DER"])
+    return data
+
+
+def verify_module(path, certificate, run=command):
+    data = Path(path).read_bytes()
+    if str(path).endswith(".zst"):
+        data = run(["zstd", "-q", "-d", "-c", str(path)])
+    elif str(path).endswith(".xz"):
+        data = lzma.decompress(data)
+    elif str(path).endswith(".gz"):
+        data = gzip.decompress(data)
+    magic = b"~Module signature appended~\n"
+    if not data.endswith(magic) or len(data) < len(magic) + 12:
+        raise ValueError(f"{path}: missing module signature")
+    trailer = len(data) - len(magic) - 12
+    algorithm, digest, kind, signer, keyid, length = struct.unpack(">BBBBB3xI", data[trailer:trailer + 12])
+    if kind != 2 or signer or keyid or not 0 < length <= trailer:
+        raise ValueError(f"{path}: unsupported or malformed module signature")
+    with tempfile.TemporaryDirectory(prefix="nitrux-module-check-") as temporary:
+        work = Path(temporary)
+        (work / "content").write_bytes(data[:trailer - length])
+        (work / "signature").write_bytes(data[trailer - length:trailer])
+        (work / "certificate.der").write_bytes(certificate_der(certificate, run))
+        run(["openssl", "x509", "-inform", "DER", "-in", str(work / "certificate.der"),
+             "-out", str(work / "certificate.pem")])
+        run(["openssl", "cms", "-verify", "-binary", "-inform", "DER", "-in", str(work / "signature"),
+             "-content", str(work / "content"), "-certfile", str(work / "certificate.pem"),
+             "-nointern", "-noverify", "-out", os.devnull])
+
+
+class Checks:
+    def __init__(self, root=Path("/"), release=None, esp="/boot/efi", run=command):
+        self.root, self.release, self.esp, self.run = Path(root), release or os.uname().release, esp, run
+        self.failures = 0
+        self.certificates = {}
+
+    def path(self, name):
+        return self.root / str(name).lstrip("/")
+
+    def text(self, name):
+        return self.path(name).read_text().strip()
+
+    def require(self, condition, message):
+        if not condition:
+            raise ValueError(message)
+
+    def check(self, name, operation):
+        try:
+            operation()
+            print(f"[ OK ] {name}")
+        except (OSError, ValueError, KeyError, TypeError, ImportError, subprocess.SubprocessError) as error:
+            self.failures += 1
+            print(f"[FAIL] {name}: {error}")
+
+    def firmware(self):
+        for name, expected in [("SecureBoot", 1), ("SetupMode", 0)]:
+            value = self.path(f"/sys/firmware/efi/efivars/{name}-{GUID}").read_bytes()
+            self.require(len(value) == 5 and value[4] == expected, f"{name} must be {expected}")
+
+    def kernel(self):
+        cmdline = options(self.text("/proc/cmdline"))
+        required = dict(REQUIRED)
+        if "GenuineIntel" in self.text("/proc/cpuinfo"):
+            required["intel_iommu"] = "on"
+        self.require(all(cmdline.get(key) == value for key, value in required.items()),
+                     "boot the Nitrux (EACv2) entry with all required options")
+        self.require(LSMS <= set(cmdline.get("lsm", "").split(",")), "required LSMs missing from lsm=")
+        self.require(LSMS <= set(self.text("/sys/kernel/security/lsm").split(",")), "required LSMs are inactive")
+        self.require("[integrity]" in self.text("/sys/kernel/security/lockdown"), "lockdown integrity mode is inactive")
+        self.require(self.text("/sys/module/module/parameters/sig_enforce") == "Y", "module signatures are not enforced")
+        self.require(self.text("/proc/sys/kernel/kexec_load_disabled") == "1", "kexec is enabled")
+        self.require(self.path("/sys/kernel/btf/vmlinux").is_file(), "kernel BTF is unavailable")
+        config = self.text(f"/boot/config-{self.release}").splitlines()
+        self.require(all(f"CONFIG_{symbol}=y" in config for symbol in ["MODULE_SIG", "MODULE_SIG_ALL", "BPF_LSM", "SECURITY_LOCKDOWN_LSM"]),
+                     "kernel configuration lacks required integrity features")
+        self.require("CONFIG_ACPI_TABLE_UPGRADE=y" not in config, "initramfs ACPI table overrides are enabled")
+
+    def iommu(self):
+        groups = list(self.path("/sys/kernel/iommu_groups").glob("*/type"))
+        types = {group: group.read_text().strip() for group in groups}
+        self.require(any(value in {"DMA", "DMA-FQ"} for value in types.values()), "no translated DMA domains found")
+        bypass = [str(group.parent.name) for group, value in types.items() if value == "identity"]
+        self.require(not bypass, "identity domains need investigation: IOMMU groups " + ", ".join(bypass))
+
+    def boot_files(self):
+        with tempfile.TemporaryDirectory(prefix="nitrux-efi-check-") as temporary:
+            for name, image, certificate in [
+                ("GRUB", f"{self.esp}/EFI/Nitrux/grubx64.efi", "/usr/share/grub/nitrux-secure-boot.cer"),
+                ("kernel", f"/boot/vmlinuz-{self.release}", "/usr/share/nitrux/secure-boot/kernel.cer"),
+            ]:
+                der = certificate_der(self.path(certificate), self.run)
+                self.certificates[name] = der
+                der_file, pem = Path(temporary) / "certificate.der", Path(temporary) / "certificate.pem"
+                der_file.write_bytes(der)
+                self.run(["openssl", "x509", "-inform", "DER", "-in", str(der_file), "-out", str(pem)])
+                listing = self.run(["sbverify", "--list", str(self.path(image))]).decode(errors="replace")
+                self.require(len(re.findall(r"(?m)^signature\s+\d+", listing)) == 1, f"{name} must have exactly one signature")
+                self.run(["sbverify", "--cert", str(pem), str(self.path(image))])
+            for name in ["shimx64.efi", "mmx64.efi"]:
+                self.require(self.path(f"{self.esp}/EFI/Nitrux/{name}").is_file(), f"{name} is missing")
+
+    def mok(self):
+        enrolled = fingerprints(self.run(["mokutil", "--list-enrolled"]).decode(errors="replace"))
+        pending = fingerprints(self.run(["mokutil", "--list-new"]).decode(errors="replace"))
+        expected = {hashlib.sha1(value).hexdigest() for value in self.certificates.values()}
+        self.require(len(self.certificates) == 2, "boot certificates could not be loaded")
+        self.require(expected <= enrolled, "Nitrux certificates are not enrolled; pending approval: " + str(len(expected & pending)))
+        for fingerprint in sorted(enrolled - expected):
+            print(f"[WARN] Additional MOK {fingerprint}: its Epic acceptance requires external verification")
+
+    def modules(self):
+        certificate = self.path("/usr/share/nitrux/secure-boot/modules.cer")
+        self.require(certificate.is_file(), "kernel module certificate is missing")
+        modules = self.text("/proc/modules").splitlines()
+        for line in modules:
+            name = line.split()[0]
+            filename = self.run(["modinfo", "-k", self.release, "-n", name]).decode().strip()
+            self.require(filename != "(builtin)", f"unexpected built-in module in /proc/modules: {name}")
+            verify_module(self.path(filename), certificate, self.run)
+
+    def measured_boot(self):
+        import yaml
+        self.require(self.text("/sys/class/tpm/tpm0/tpm_version_major") == "2", "TPM 2.0 is required")
+        self.require(self.path("/sys/class/tpm/tpm0/pcr-sha256").is_dir(), "TPM SHA-256 PCR bank is inactive")
+        def parse(data):
+            try:
+                return yaml.safe_load(data)
+            except yaml.YAMLError as error:
+                raise ValueError(f"invalid TPM YAML output: {error}") from error
+        log = parse(self.run(["tpm2_eventlog", str(self.path("/sys/kernel/security/tpm0/binary_bios_measurements"))]))
+        events = log["events"]
+        self.require(isinstance(events, list) and all(isinstance(event, dict) for event in events),
+                     "TPM log contains no valid event list")
+        for pcr in [4, 7, 8, 9]:
+            self.require(any(event.get("PCRIndex") == pcr and event.get("EventType") != "EV_NO_ACTION" for event in events),
+                         f"PCR {pcr} measurements are missing")
+        measured_options = [str(event.get("Event", "")) for event in events if event.get("PCRIndex") == 8]
+        self.require(any("kernel_cmdline:" in event and all(f"{key}={value}" in event for key, value in REQUIRED.items())
+                         for event in measured_options), "GRUB's measured EACv2 kernel command line is missing")
+        files = " ".join(str(event.get("Event", "")) for event in events if event.get("PCRIndex") == 9)
+        self.require(f"vmlinuz-{self.release}" in files and f"initrd.img-{self.release}" in files,
+                     "kernel and initramfs file measurements are missing")
+        authorities = set()
+        for event in events:
+            if event.get("PCRIndex") == 7 and event.get("EventType") == "EV_EFI_VARIABLE_AUTHORITY":
+                payload = event.get("Event", {})
+                self.require(isinstance(payload, dict), "invalid TPM authority event")
+                data = payload.get("VariableData", "")
+                try:
+                    authorities.add(bytes.fromhex(str(data).removeprefix("0x"))[16:])
+                except ValueError:
+                    continue
+        self.require(len(self.certificates) == 2 and set(self.certificates.values()) <= authorities,
+                     "TPM authority events do not identify both Nitrux boot signing certificates")
+        replay = log["pcrs"]["sha256"]
+        live = parse(self.run(["tpm2_pcrread", "sha256:4,7,8,9"]))["sha256"]
+        def digest(value):
+            return f"{value:064x}" if isinstance(value, int) else str(value).lower().removeprefix("0x")
+        for pcr in [4, 7, 8, 9]:
+            self.require(pcr in replay or str(pcr) in replay, f"PCR {pcr} is absent from the replay")
+            self.require(pcr in live or str(pcr) in live, f"PCR {pcr} could not be read")
+            self.require(digest(replay.get(pcr, replay.get(str(pcr)))) == digest(live.get(pcr, live.get(str(pcr)))), f"PCR {pcr} differs from the replayed event log")
+
+    def execute(self):
+        for name, operation in [("Secure Boot firmware state", self.firmware), ("Running EACv2 kernel", self.kernel),
+                                ("IOMMU translation", self.iommu), ("Signed boot files", self.boot_files),
+                                ("Enrolled MOK certificates", self.mok), ("Loaded module signatures", self.modules),
+                                ("Measured boot and TPM PCR replay", self.measured_boot)]:
+            self.check(name, operation)
+        print("Epic key acceptance and anti-cheat service integration are not evaluated by this checker.")
+        return int(bool(self.failures))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--esp", default="/boot/efi", help="EFI system partition mount point")
+    parser.add_argument("--verify-module", type=Path, help="verify one module without running the boot checks")
+    parser.add_argument("--certificate", type=Path, default=Path("/usr/share/nitrux/secure-boot/modules.cer"))
+    args = parser.parse_args()
+    try:
+        if args.verify_module:
+            verify_module(args.verify_module, args.certificate)
+            print(f"Verified module: {args.verify_module}")
+            return 0
+        if os.geteuid() != 0:
+            parser.error("run the boot checks as root")
+        return Checks(esp=args.esp).execute()
+    except (OSError, ValueError, ImportError, subprocess.SubprocessError) as error:
+        print(f"[FAIL] {error}")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

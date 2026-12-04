@@ -21,13 +21,17 @@ exec </dev/null
 cd "$SRC_DIR"
 cp "$ROOT_DIR/config" .config
 
-if [ -n "${KERNEL_MODULE_SIGNING_KEY:-}" ]; then
-    if [ ! -r "$KERNEL_MODULE_SIGNING_KEY" ]; then
-        echo "Error: kernel module signing key is not readable: $KERNEL_MODULE_SIGNING_KEY"
-        exit 1
-    fi
-    scripts/config --set-str MODULE_SIG_KEY "$KERNEL_MODULE_SIGNING_KEY"
+if [ -z "${KERNEL_MODULE_SIGNING_KEY:-}" ] || [ ! -r "$KERNEL_MODULE_SIGNING_KEY" ]; then
+    echo "Error: KERNEL_MODULE_SIGNING_KEY must point to a readable persistent PEM bundle."
+    exit 1
 fi
+openssl x509 -in "$KERNEL_MODULE_SIGNING_KEY" -pubkey -noout > "$WORK_DIR/module-certificate.pub"
+openssl pkey -in "$KERNEL_MODULE_SIGNING_KEY" -pubout > "$WORK_DIR/module-key.pub"
+if ! cmp -s "$WORK_DIR/module-certificate.pub" "$WORK_DIR/module-key.pub"; then
+    echo "Error: the module signing key does not match its certificate."
+    exit 1
+fi
+scripts/config --set-str MODULE_SIG_KEY "$KERNEL_MODULE_SIGNING_KEY"
 
 
 # -- Resolve compiler-dependent options with the same LLVM toolchain used to build.
@@ -94,14 +98,32 @@ scripts/config -d TRANSPARENT_HUGEPAGE_MADVISE -e TRANSPARENT_HUGEPAGE_ALWAYS
 scripts/config -e PER_VMA_LOCK -d PER_VMA_LOCK_STATS
 scripts/config -e DEFERRED_STRUCT_PAGE_INIT
 scripts/config -e DAMON -e DAMON_VADDR -e DAMON_DBGFS -e DAMON_SYSFS -e DAMON_PADDR -e DAMON_RECLAIM -e DAMON_LRU_SORT
-scripts/config -e ACPI_CALL -m LENOVO_WMI_EVENTS -m LENOVO_WMI_HELPERS -m LENOVO_WMI_GAMEZONE -m LENOVO_WMI_TUNING -m MSI_WMI_PLATFORM
+scripts/config -e SENSORS_STEAMDECK -e MFD_STEAMDECK -e HID_MSI_CLAW -m ZOTAC_ZONE_HID
+scripts/config -e LEDS_STEAMDECK -e ACPI_CALL -e EXTCON_STEAMDECK
+scripts/config -m LENOVO_WMI_EVENTS -m LENOVO_WMI_HELPERS -m LENOVO_WMI_GAMEZONE -m LENOVO_WMI_DATA01 -m LENOVO_WMI_TUNING
+scripts/config -e MSI_WMI_PLATFORM -m ZOTAC_ZONE_PLATFORM
 scripts/config --set-val MODULE_COMPRESS_ZSTD_LEVEL 19 -e MODULE_COMPRESS_ZSTD_ULTRA --set-val MODULE_COMPRESS_ZSTD_LEVEL_ULTRA 22 --set-val ZSTD_COMP_VAL 22
 scripts/config -e EFI_HANDOVER_PROTOCOL -e USER_NS
+scripts/config -e MODULE_SIG -e MODULE_SIG_ALL -e SYSTEM_TRUSTED_KEYRING
+scripts/config -e BPF_LSM -e SECURITY_LOCKDOWN_LSM -e SECURITY_APPARMOR -e DEBUG_INFO_BTF
+scripts/config -e TCG_TPM -e TCG_CRB -e INTEL_IOMMU -e AMD_IOMMU
+scripts/config -d ACPI_TABLE_UPGRADE
 
 
 # -- Re-resolve dependencies and defaults after scripted toggles.
 
 make LLVM=1 LLVM_IAS=1 olddefconfig
+
+for symbol in EFI MODULE_SIG MODULE_SIG_ALL SYSTEM_TRUSTED_KEYRING BPF_LSM SECURITY_LOCKDOWN_LSM SECURITY_APPARMOR DEBUG_INFO_BTF TCG_TPM TCG_CRB INTEL_IOMMU AMD_IOMMU; do
+    if ! grep -qx "CONFIG_${symbol}=y" .config; then
+        echo "Error: the resolved configuration must enable CONFIG_${symbol}."
+        exit 1
+    fi
+done
+if grep -qx 'CONFIG_ACPI_TABLE_UPGRADE=y' .config; then
+    echo "Error: initramfs ACPI table overrides must be disabled."
+    exit 1
+fi
 
 
 # -- Prepare generated headers/scripts for the build stage.
