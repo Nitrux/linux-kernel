@@ -1,3 +1,11 @@
+linux-nitrux-amd64 (0.0.0-10) unstable; urgency=low
+
+  * Update the kernel source to CachyOS 7.3.8-1 and reset the package release.
+  * Import the rebased Barrot Bluetooth patches.
+  * Remove the DCN32 DMUB revert included upstream.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Mon, 14 Dec 2026 09:30:33 -0600
+
 linux-nitrux-amd64 (0.0.0-9) unstable; urgency=low
 
   * Report devices in IOMMU identity domains, identifying AMD GPUs.

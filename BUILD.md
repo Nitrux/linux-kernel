@@ -11,7 +11,7 @@ SECURE_BOOT_CERT="$PWD/secure-boot/kernel/db.crt" \
 ./gh-build.sh
 ```
 
-Uses `VERSION`, `UPSTREAM_SUFFIX` (default `-2`), and `patches/series`. Packages go to `output-generic/` or `output-znver4/`.
+Uses `VERSION`, `UPSTREAM_SUFFIX` (default `-1`), and `patches/series`. Packages go to `output-generic/` or `output-znver4/`.
 
 - `KERNEL_VARIANT`: `x86-64-v3` (default) or `znver4`.
 - `KERNEL_LTO`: `thin` (default), `none`, or `full`; `KERNEL_DEBUG_COMPRESSION=zstd` reduces disk usage.
