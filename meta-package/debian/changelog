@@ -1,3 +1,9 @@
+linux-nitrux-amd64 (0.0.0-11) unstable; urgency=low
+
+  * Update the kernel source to CachyOS 7.3.10-1.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Sun, 20 Dec 2026 14:00:08 -0600
+
 linux-nitrux-amd64 (0.0.0-10) unstable; urgency=low
 
   * Update the kernel source to CachyOS 7.3.8-1 and reset the package release.

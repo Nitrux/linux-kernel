@@ -62,7 +62,8 @@ if [ -z "${KERNEL_MODULE_SIGNING_KEY:-}" ] || [ ! -r "$KERNEL_MODULE_SIGNING_KEY
     exit 1
 fi
 
-export KERNEL_MODULE_SIGNING_KEY="$(readlink -f "$KERNEL_MODULE_SIGNING_KEY")"
+KERNEL_MODULE_SIGNING_KEY="$(readlink -f "$KERNEL_MODULE_SIGNING_KEY")"
+export KERNEL_MODULE_SIGNING_KEY
 
 
 # -- Install build dependencies.

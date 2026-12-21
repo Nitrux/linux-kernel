@@ -31,7 +31,7 @@ if [ -n "$(make LLVM=1 LLVM_IAS=1 -s listnewconfig 2>/dev/null)" ]; then
 fi
 
 KERNEL_BASE_VERSION="$(tr -d '[:space:]' < "$ROOT_DIR/VERSION")"
-if ! printf '%s' "$KERNEL_BASE_VERSION" | grep -Eq '^[0-9]'; then
+if ! grep -Eq '^[0-9]' <<< "$KERNEL_BASE_VERSION"; then
     echo "Error: invalid kernel base version for KDEB_PKGVERSION: '$KERNEL_BASE_VERSION'"
     exit 1
 fi
