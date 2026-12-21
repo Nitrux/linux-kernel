@@ -38,6 +38,15 @@ fi
 
 KDEB_PKGVERSION_VALUE="${KERNEL_BASE_VERSION}-${KERNEL_PKG_RELEASE}"
 
-make CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 -j"$KERNEL_MAKE_JOBS" bindeb-pkg \
+afdo_args=()
+if [ "${KERNEL_AFDO:-none}" = use ]; then
+    afdo_args+=("CLANG_AUTOFDO_PROFILE=$KERNEL_AFDO_PROFILE")
+fi
+
+make CC=clang LD=ld.lld LLVM=1 LLVM_IAS=1 -j"$KERNEL_MAKE_JOBS" bindeb-pkg "${afdo_args[@]}" \
     LOCALVERSION="$KERNEL_LOCALVERSION" \
     KDEB_PKGVERSION="$KDEB_PKGVERSION_VALUE"
+
+if [ "${KERNEL_AFDO:-none}" = train ]; then
+    echo "$KERNEL_AFDO_PROFILE" > "$WORK_DIR/afdo-profile"
+fi

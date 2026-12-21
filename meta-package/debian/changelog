@@ -1,3 +1,41 @@
+linux-nitrux-amd64 (0.0.0-17) unstable; urgency=low
+
+  * Identify lockless page cache reads and AutoFDO in uname output.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Mon, 21 Dec 2026 14:42:09 -0600
+
+linux-nitrux-amd64 (0.0.0-16) unstable; urgency=low
+
+  * Enable lockless page cache reads for hot folios with CachyOS multi-gen LRU accounting.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Mon, 21 Dec 2026 14:39:21 -0600
+
+linux-nitrux-amd64 (0.0.0-15) unstable; urgency=low
+
+  * Adapt the ACPI call and Aesthetic FHS patches to CachyOS 7.4.0.
+  * Skip the ath12k QMI alignment patch already included in CachyOS.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Mon, 21 Dec 2026 14:20:01 -0600
+
+linux-nitrux-amd64 (0.0.0-14) unstable; urgency=low
+
+  * Stop the build if reading the kernel series for AutoFDO fails.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Mon, 21 Dec 2026 14:17:02 -0600
+
+linux-nitrux-amd64 (0.0.0-13) unstable; urgency=low
+
+  * Reuse AutoFDO profiles across patch releases in the same kernel series.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Mon, 21 Dec 2026 14:02:25 -0600
+
+linux-nitrux-amd64 (0.0.0-12) unstable; urgency=low
+
+  * Count reclaimable GPU pool pages in MemAvailable.
+  * Add optional Clang AutoFDO training and profile use with ThinLTO and full LTO.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Mon, 21 Dec 2026 13:41:25 -0600
+
 linux-nitrux-amd64 (0.0.0-11) unstable; urgency=low
 
   * Update the kernel source to CachyOS 7.3.10-1.

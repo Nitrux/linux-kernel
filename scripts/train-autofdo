@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: BSD-3-Clause
+
+# Boot the KERNEL_AFDO=train build first. Run representative workloads
+# in another terminal during the recording interval.
+set -euo pipefail
+
+if [ "$#" -ne 2 ] || ! [[ "$2" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Usage: $0 WORK_DIR SECONDS" >&2
+    exit 1
+fi
+
+work=$1
+vmlinux="$work/$(cat "$work/source-dir")/vmlinux"
+profile=$(cat "$work/afdo-profile")
+build_id=$(readelf -n "$vmlinux" | awk '/Build ID:/ {print $3}')
+if [ -z "$build_id" ] || [ "$build_id" != "$(perf buildid-list --kernel)" ]; then
+    echo "Boot the training kernel matching $vmlinux before recording." >&2
+    exit 1
+fi
+
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/perf.data" "$tmp/perf.script" "$tmp/kernel.afdo"; rmdir "$tmp"' EXIT
+echo "Recording kernel branches for $2 seconds. Start your workloads now."
+perf record -a -e branches:k -b -c 166667 -o "$tmp/perf.data" -- sleep "$2"
+perf script -i "$tmp/perf.data" --show-mmap-events -F ip,brstack > "$tmp/perf.script"
+llvm-profgen --kernel --binary="$vmlinux" --perfscript="$tmp/perf.script" -o "$tmp/kernel.afdo"
+test -s "$tmp/kernel.afdo"
+mv "$tmp/kernel.afdo" "$profile"
+echo "Saved $profile"

@@ -30,3 +30,7 @@ if [ -f "$SERIES_FILE" ]; then
         patch -Np1 --batch --forward --no-backup-if-mismatch -i "$ROOT_DIR/patches/$patch_name"
     done < "$SERIES_FILE"
 fi
+
+if [ "${KERNEL_AFDO:-none}" != none ] && [ "$KERNEL_LTO" = full ]; then
+    patch -Np1 --batch --forward -i "$ROOT_DIR/patches/autofdo-full-lto.patch"
+fi
