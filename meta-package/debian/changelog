@@ -1,3 +1,9 @@
+linux-nitrux-amd64 (0.0.0-18) unstable; urgency=low
+
+  * Keep SSE4a disabled in the NAP governor to fix the Zen 4 objtool failure.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Mon, 21 Dec 2026 16:06:40 -0600
+
 linux-nitrux-amd64 (0.0.0-17) unstable; urgency=low
 
   * Identify lockless page cache reads and AutoFDO in uname output.

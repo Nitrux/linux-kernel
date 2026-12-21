@@ -14,3 +14,4 @@ barrot-3-btusb-Disable-broken-LE-extended-scan-on-Barrot.patch
 0011-acpi-cache-alignment.patch
 0012-gpu-memavailable.patch
 0013-mm-read-the-page-cache-without-folio-references.patch
+0014-nap-keep-mno-sse4a.patch
