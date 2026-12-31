@@ -224,7 +224,9 @@ fi
 
 export profile sessions source_dir flavor build_id profdata profdata_version name
 python3 - "${merge[@]}" <<'PYTHON'
+from contextlib import ExitStack
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -267,6 +269,18 @@ def validate(path):
     return counts[b"functions"], counts[b"count"]
 
 
+def read_session(label):
+    if not isinstance(label, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}", label):
+        sys.exit(f"Invalid session name: {label}")
+    info = json.loads((directory / f"{label}.json").read_text())
+    if not isinstance(info, dict):
+        sys.exit(f"Invalid session metadata: {label}")
+    for key, minimum in (("period", 1), ("samples", 0)):
+        if type(info.get(key)) is not int or info[key] < minimum:
+            sys.exit(f"Invalid {key} in session: {label}")
+    return info
+
+
 def recordings(info, ancestors):
     # New merges store the original perf.data paths. Expand older merges by name.
     if "recordings" in info:
@@ -278,9 +292,9 @@ def recordings(info, ancestors):
         if not isinstance(info["inputs"], list) or not info["inputs"]:
             sys.exit("Invalid merge inputs.")
         for label in info["inputs"]:
-            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}", label) or label in ancestors:
+            child = read_session(label)
+            if label in ancestors:
                 sys.exit(f"Invalid or circular merge input: {label}")
-            child = json.loads((directory / f"{label}.json").read_text())
             yield from recordings(child, ancestors | {label})
     else:
         yield info["recording"]
@@ -301,7 +315,7 @@ def publish():
             seen = set()
             samples = 0
             for session in inputs:
-                info = json.loads((directory / f"{session}.json").read_text())
+                info = read_session(session)
                 path = directory / f"{session}.afdo"
                 if any(info.get(k) != v for k, v in identity.items()) or info.get("sha256") != digest(path):
                     sys.exit(f"Incompatible build or changed profile: {session}")
@@ -348,22 +362,28 @@ def publish():
         for path in (candidate, info_file):
             if owner:
                 os.chown(path, *owner)
-        if active.exists():
-            backup = active.with_name(active.name + "." + now.strftime("%Y%m%dT%H%M%S%fZ") + ".bak")
-            os.link(active, backup)
-            print(f"Previous profile: {backup}")
         saved = directory / f"{label}.afdo"
         archived = Path(temp) / "session.afdo"
         shutil.copyfile(candidate, archived)
         if owner:
             os.chown(archived, *owner)
-        os.link(archived, saved)
-        try:
-            os.link(info_file, directory / f"{label}.json")
-        except OSError:
-            saved.unlink()
-            raise
-        os.replace(candidate, active)
+        # Serialize backup and replacement across all writers to this cache.
+        with ExitStack() as lock, ExitStack() as rollback:
+            fd = os.open(active.parent, os.O_RDONLY | os.O_DIRECTORY)
+            lock.callback(os.close, fd)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            for source, target in ((archived, saved), (info_file, directory / f"{label}.json")):
+                os.link(source, target)
+                rollback.callback(target.unlink)
+            backup = None
+            if active.exists():
+                backup = active.with_name(active.name + "." + now.strftime("%Y%m%dT%H%M%S%fZ") + ".bak")
+                os.link(active, backup)
+                rollback.callback(backup.unlink)
+            os.replace(candidate, active)
+            rollback.pop_all()
+        if backup:
+            print(f"Previous profile: {backup}")
         print(f"Session: {saved}")
         print(f"Saved {active}")
 
