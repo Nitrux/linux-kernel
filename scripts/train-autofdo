@@ -5,23 +5,79 @@
 # in another terminal during the recording interval.
 set -euo pipefail
 
-if [ "$#" -ne 2 ] || ! [[ "$2" =~ ^[1-9][0-9]*$ ]]; then
-    echo "Usage: $0 WORK_DIR SECONDS" >&2
-    exit 1
+usage() {
+    cat <<'USAGE'
+Usage: train-autofdo WORK_DIR SECONDS [--name NAME] [--period BRANCHES]
+       train-autofdo WORK_DIR --merge NAME NAME [NAME ...]
+Record kernel branches (default period 166667). Ctrl+C generates a partial profile.
+Each session gets a unique name unless supplied. Use a new name for each recording.
+Both commands publish the validated profile to the build cache and back up its predecessor.
+USAGE
+}
+
+if [[ ${1:-} == --help ]]; then
+    usage
+    exit 0
+fi
+die() { echo "$*" >&2; exit 1; }
+if (( $# < 2 )); then usage >&2; exit 1; fi
+work=$1
+shift
+period=166667
+name=
+merge=()
+if [[ $1 == --merge ]]; then
+    shift
+    (( $# >= 2 )) || die "Specify at least two session names."
+    merge=("$@")
+else
+    duration=$1
+    shift
+    [[ $duration =~ ^[1-9][0-9]*$ ]] || die "Expected a positive duration in seconds."
+    while (( $# )); do
+        (( $# >= 2 )) || die "Missing value for $1."
+        case "$1" in
+            --name) name=$2; [[ -n $name ]] || die "Empty session name." ;;
+            --period) period=$2 ;;
+            *) die "Unknown option: $1" ;;
+        esac
+        shift 2
+    done
+    [[ $period =~ ^[1-9][0-9]*$ ]] || die "Expected a positive branch period."
+    name=${name:-$(date -u +%Y%m%dT%H%M%SZ)-$$}
+fi
+for session in "${merge[@]}" ${name:+"$name"}; do
+    [[ $session =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$ ]] || die "Invalid session name: $session"
+done
+
+source_dir=$(cat "$work/source-dir")
+vmlinux="$work/$source_dir/vmlinux"
+profile=$(cat "$work/afdo-profile")
+[[ $profile == *.afdo ]] || die "Invalid AutoFDO profile path."
+flavor=${profile##*/}
+flavor=${flavor#*-}
+flavor=${flavor%.afdo}
+sessions="$(dirname "$profile")/profiles/${source_dir#cachyos-}-$flavor"
+if [[ -n $name && ( -e $sessions/$name.afdo || -e $sessions/$name.json ) ]]; then
+    die "Session $name already exists. Choose another name."
 fi
 
-work=$1
-vmlinux="$work/$(cat "$work/source-dir")/vmlinux"
-profile=$(cat "$work/afdo-profile")
+find_llvm_tool() {
+    command -v "$1" || compgen -c | grep -E "^$1-[0-9]+$" | sort -V | tail -n1 || true
+}
+profdata=$(find_llvm_tool llvm-profdata)
+[[ -n $profdata ]] || die "AutoFDO requires llvm-profdata in PATH."
+profdata_version=$("$profdata" --version)
 build_id=$(LC_ALL=C readelf -n "$vmlinux" | awk '/Build ID:/ {print $3}')
 if [ -z "$build_id" ]; then
     echo "No GNU build ID found in $vmlinux." >&2
     exit 1
 fi
 
-if ! running_id=$(perf buildid-list --kernel) || [ -z "$running_id" ]; then
-    # Some perf builds return no ID. Read the raw, four-byte-aligned ELF notes.
-    running_id=$(python3 - <<'PYTHON'
+if (( ${#merge[@]} == 0 )); then
+    if ! running_id=$(perf buildid-list --kernel) || [ -z "$running_id" ]; then
+        # Some perf builds return no ID. Read the raw, four-byte-aligned ELF notes.
+        running_id=$(python3 - <<'PYTHON'
 import struct
 from pathlib import Path
 
@@ -39,100 +95,240 @@ while offset + 12 <= len(notes):
 else:
     raise SystemExit("No GNU build ID found in /sys/kernel/notes.")
 PYTHON
-)
-fi
-
-if [ "$build_id" != "$running_id" ]; then
-    echo "Kernel build ID mismatch. Running $running_id, expected $build_id from $vmlinux." >&2
-    exit 1
-fi
-
-profgen=$(command -v llvm-profgen || compgen -c | grep -E '^llvm-profgen-[0-9]+$' | sort -V | tail -n1 || true)
-if [ -z "$profgen" ] || ! "$profgen" --version >/dev/null; then
-    echo "AutoFDO training requires llvm-profgen in PATH." >&2
-    exit 1
-fi
-
-tmp=$(mktemp -d)
-restore_kptr=false
-recording=
-recorder=
-restore_pointers() {
-    if [ "$restore_kptr" = true ]; then
-        sysctl -q -w "kernel.kptr_restrict=$original_kptr" || return 1
-        restore_kptr=false
+    )
     fi
-}
 
-cleanup() {
-    trap '' HUP INT TERM
-    if [ -n "$recorder" ]; then
-        kill -TERM "$recorder" 2>/dev/null || true
+    if [ "$build_id" != "$running_id" ]; then
+        echo "Kernel build ID mismatch. Running $running_id, expected $build_id from $vmlinux." >&2
+        exit 1
     fi
-    restore_pointers || echo "Failed to restore kernel.kptr_restrict=$original_kptr" >&2
-    if [ -n "$recorder" ]; then
-        wait "$recorder" 2>/dev/null || true
+
+    profgen=$(find_llvm_tool llvm-profgen)
+    if [ -z "$profgen" ] || ! profgen_version=$("$profgen" --version); then
+        echo "AutoFDO training requires llvm-profgen in PATH." >&2
+        exit 1
     fi
-    if [ -n "$recording" ]; then
-        if [ -s "$recording/perf.data" ]; then
-            echo "Recording retained at $recording/perf.data"
-        else
-            rm -f "$recording/perf.data"
-            rmdir "$recording"
+
+    tmp=$(mktemp -d)
+    restore_kptr=false
+    recording=
+    recorder=
+    progress=
+    restore_pointers() {
+        if [ "$restore_kptr" = true ]; then
+            sysctl -q -w "kernel.kptr_restrict=$original_kptr" || return 1
+            restore_kptr=false
         fi
+    }
+
+    stop_progress() {
+        if [[ -n $progress ]]; then
+            kill "$progress" 2>/dev/null || true
+            wait "$progress" 2>/dev/null || true
+            progress=
+        fi
+    }
+    cleanup() {
+        trap '' HUP INT TERM
+        stop_progress
+        if [ -n "$recorder" ]; then
+            kill -TERM "$recorder" 2>/dev/null || true
+        fi
+        restore_pointers || echo "Failed to restore kernel.kptr_restrict=$original_kptr" >&2
+        if [ -n "$recorder" ]; then
+            wait "$recorder" 2>/dev/null || true
+        fi
+        if [ -n "$recording" ]; then
+            if [ -s "$recording/perf.data" ]; then
+                chmod 600 "$recording/perf.data"
+                if [[ $EUID == 0 && ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_GID:-} =~ ^[0-9]+$ ]]; then
+                    chown "$SUDO_UID:$SUDO_GID" "$recording/perf.data" "$recording" ||
+                        echo "Could not transfer recording ownership." >&2
+                fi
+                echo "Recording retained at $recording/perf.data"
+            else
+                rm -f "$recording/perf.data"
+                rmdir "$recording"
+            fi
+        fi
+        rm -f "$tmp/perf.script" "$tmp/kernel.afdo" "$tmp/perf.log" "$tmp/profgen.log"
+        rmdir "$tmp"
+    }
+    trap cleanup EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    original_kptr=$(sysctl -n kernel.kptr_restrict)
+    if [ "$original_kptr" = 2 ]; then
+        restore_kptr=true
+        sysctl -q -w kernel.kptr_restrict=1
     fi
-    rm -f "$tmp/perf.script" "$tmp/kernel.afdo"
-    rmdir "$tmp"
-}
-trap cleanup EXIT
-trap 'exit 129' HUP
-trap 'exit 130' INT
-trap 'exit 143' TERM
+    if ! awk '$3 ~ /^_s?text$/ && $1 ~ /[1-9a-fA-F]/ { found=1; exit } END { exit !found }' /proc/kallsyms; then
+        echo "Cannot read the kernel relocation address from /proc/kallsyms. Run as root with CAP_SYSLOG." >&2
+        exit 1
+    fi
 
-original_kptr=$(sysctl -n kernel.kptr_restrict)
-if [ "$original_kptr" = 2 ]; then
-    restore_kptr=true
-    sysctl -q -w kernel.kptr_restrict=1
-fi
-if ! awk '$3 ~ /^_s?text$/ && $1 ~ /[1-9a-fA-F]/ { found=1; exit } END { exit !found }' /proc/kallsyms; then
-    echo "Cannot read the kernel relocation address from /proc/kallsyms. Run as root with CAP_SYSLOG." >&2
-    exit 1
-fi
-
-recording=$(mktemp -d "${profile}.XXXXXX")
-echo "Recording kernel branches for $2 seconds. Press Ctrl+C to finish early and generate the profile."
-echo "Recording to $recording/perf.data"
-interrupted=false
-trap 'interrupted=true' INT
-perf record --vmlinux "$vmlinux" --no-bpf-event -a -e branches:k -b -c 166667 -o "$recording/perf.data" -- sleep "$2" &
-recorder=$!
-status=0
-wait "$recorder" || status=$?
-if "$interrupted"; then
-    # A trapped signal interrupts Bash's wait before perf finishes writing.
-    trap '' INT
-    kill -INT "$recorder" 2>/dev/null || true
+    recording=$(mktemp -d "${profile}.XXXXXX")
+    echo "Recording session $name for $duration seconds at period $period. Press Ctrl+C to finish early and generate the profile."
+    echo "Recording to $recording/perf.data"
+    interrupted=false
+    trap 'interrupted=true' INT
+    started=$SECONDS
+    LC_ALL=C perf record --vmlinux "$vmlinux" --no-bpf-event -a -e branches:k -b -c "$period" -o "$recording/perf.data" -- sleep "$duration" 2>"$tmp/perf.log" &
+    recorder=$!
+    (
+        while sleep 10 >/dev/null 2>&1; do
+            elapsed=$((SECONDS - started))
+            (( elapsed < duration )) || break
+            echo "Recording $name: ${elapsed}s elapsed, $((duration - elapsed))s remaining" >&2
+        done
+    ) &
+    progress=$!
     status=0
     wait "$recorder" || status=$?
-    # perf may report SIGTERM from the sleep workload it stopped.
-    case "$status" in
-        130|143) status=0 ;;
-    esac
-fi
-recorder=
-trap 'exit 130' INT
-restore_pointers
+    if "$interrupted"; then
+        # A trapped signal interrupts Bash's wait before perf finishes writing.
+        trap '' INT
+        kill -INT "$recorder" 2>/dev/null || true
+        status=0
+        wait "$recorder" || status=$?
+        # perf may report SIGTERM from the sleep workload it stopped.
+        case "$status" in
+            130|143) status=0 ;;
+        esac
+    fi
+    elapsed=$((SECONDS - started))
+    recorder=
+    stop_progress
+    cat "$tmp/perf.log" >&2
+    trap 'exit 130' INT
+    restore_pointers
 
-if [ "$status" -ne 0 ]; then
-    exit "$status"
-fi
-if [ ! -s "$recording/perf.data" ]; then
-    echo "No perf data was recorded." >&2
-    exit 1
+    if [ "$status" -ne 0 ]; then
+        exit "$status"
+    fi
+    if [ ! -s "$recording/perf.data" ]; then
+        echo "No perf data was recorded." >&2
+        exit 1
+    fi
+
+    perf script --vmlinux "$vmlinux" -i "$recording/perf.data" --show-mmap-events -F ip,brstack > "$tmp/perf.script"
+    if ! "$profgen" --kernel --binary="$vmlinux" --perfscript="$tmp/perf.script" -o "$tmp/kernel.afdo" 2>"$tmp/profgen.log"; then
+        cat "$tmp/profgen.log" >&2
+        exit 1
+    fi
+    cat "$tmp/profgen.log" >&2
+    export duration elapsed period interrupted profgen_version recording tmp
 fi
 
-perf script --vmlinux "$vmlinux" -i "$recording/perf.data" --show-mmap-events -F ip,brstack > "$tmp/perf.script"
-"$profgen" --kernel --binary="$vmlinux" --perfscript="$tmp/perf.script" -o "$tmp/kernel.afdo"
-test -s "$tmp/kernel.afdo"
-mv "$tmp/kernel.afdo" "$profile"
-echo "Saved $profile"
+export profile sessions source_dir flavor build_id profdata profdata_version name
+python3 - "${merge[@]}" <<'PYTHON'
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+env = os.environ
+active = Path(env["profile"])
+directory = Path(env["sessions"])
+directory.mkdir(parents=True, exist_ok=True)
+tool = env["profdata"]
+inputs = sys.argv[1:]
+identity = dict(source=env["source_dir"], build_id=env["build_id"],
+                variant=env["flavor"].rsplit("-", 1)[0], lto=env["flavor"].rsplit("-", 1)[1])
+now = datetime.datetime.now(datetime.timezone.utc)
+metadata = dict(identity, created=now.isoformat(), llvm_profdata=env["profdata_version"])
+owner = (int(env["SUDO_UID"]), int(env["SUDO_GID"])) if (
+    os.geteuid() == 0 and "SUDO_UID" in env and "SUDO_GID" in env) else None
+
+
+def validate(path):
+    if not path.stat().st_size:
+        sys.exit(f"Empty profile: {path}")
+    subprocess.run([tool, "show", "--sample", path], stdout=subprocess.DEVNULL, check=True)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def publish():
+    with tempfile.TemporaryDirectory(dir=active.parent) as temp:
+        candidate = Path(temp) / "candidate.afdo"
+        if inputs:
+            if len(set(inputs)) != len(inputs):
+                sys.exit("Duplicate session names.")
+            paths = []
+            periods = set()
+            samples = 0
+            for session in inputs:
+                info = json.loads((directory / f"{session}.json").read_text())
+                path = directory / f"{session}.afdo"
+                if any(info.get(k) != v for k, v in identity.items()) or info.get("sha256") != digest(path):
+                    sys.exit(f"Incompatible build or changed profile: {session}")
+                periods.add(info["period"])
+                samples += info["samples"]
+                validate(path)
+                paths.append(path)
+            if len(periods) != 1:
+                sys.exit("Cannot combine different sampling periods.")
+            subprocess.run([tool, "merge", "--sample", *paths, "-o", candidate], check=True)
+            metadata.update(inputs=inputs, samples=samples, period=periods.pop())
+        else:
+            tmp = Path(env["tmp"])
+            shutil.copyfile(tmp / "kernel.afdo", candidate)
+            log = (tmp / "perf.log").read_text(errors="replace")
+            count = re.search(r"\(([0-9]+) samples?\)", log)
+            if count:
+                samples = int(count[1])
+            else:
+                with (tmp / "perf.script").open("rb") as lines:
+                    samples = sum(bool(re.match(rb"\s*(?:0x)?[0-9a-fA-F]+\s", line)) for line in lines)
+            warnings = (tmp / "profgen.log").read_text(errors="replace").splitlines()
+            metadata.update(name=env["name"], kernel=os.uname().release,
+                            compiler=Path("/proc/version").read_text().strip(),
+                            llvm_profgen=env["profgen_version"], period=int(env["period"]),
+                            duration_seconds=int(env["elapsed"]), requested_seconds=int(env["duration"]),
+                            interrupted=env["interrupted"] == "true", samples=samples,
+                            recording=str(Path(env["recording"]).resolve() / "perf.data"), warnings=warnings)
+            print(f"Samples: {samples}, LLVM warnings: {sum('warning:' in w for w in warnings)}")
+        validate(candidate)
+        metadata["sha256"] = digest(candidate)
+        label = env["name"] or "merged-" + now.strftime("%Y%m%dT%H%M%S%fZ")
+        info_file = Path(temp) / "metadata.json"
+        info_file.write_text(json.dumps(metadata, indent=2) + "\n")
+        for path in (candidate, info_file):
+            if owner:
+                os.chown(path, *owner)
+        if active.exists():
+            backup = active.with_name(active.name + "." + now.strftime("%Y%m%dT%H%M%S%fZ") + ".bak")
+            os.link(active, backup)
+            print(f"Previous profile: {backup}")
+        saved = directory / f"{label}.afdo"
+        archived = Path(temp) / "session.afdo"
+        shutil.copyfile(candidate, archived)
+        if owner:
+            os.chown(archived, *owner)
+        os.link(archived, saved)
+        try:
+            os.link(info_file, directory / f"{label}.json")
+        except OSError:
+            saved.unlink()
+            raise
+        os.replace(candidate, active)
+        print(f"Session: {saved}")
+        print(f"Saved {active}")
+
+
+try:
+    publish()
+except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    sys.exit(f"AutoFDO: {error}")
+PYTHON

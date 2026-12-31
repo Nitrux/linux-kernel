@@ -1,3 +1,12 @@
+linux-nitrux-amd64 (0.0.0-24) unstable; urgency=low
+
+  * Save named AutoFDO sessions and merge compatible profiles.
+  * Validate profiles and preserve the previous profile before replacement.
+  * Report training progress and warnings, record sampling metadata and
+    return ownership of retained recordings to the invoking user.
+
+ -- Uri Herrera <uri_herrera@nxos.org>  Thu, 31 Dec 2026 17:40:11 -0600
+
 linux-nitrux-amd64 (0.0.0-23) unstable; urgency=low
 
   * Build Linux 7.4.0 from CachyOS 7.4.0-5.
