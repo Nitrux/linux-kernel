@@ -31,12 +31,15 @@ diff --git a/drivers/platform/x86/Makefile b/drivers/platform/x86/Makefile
 index d25762f7114f..42134c481ef1 100644
 --- a/drivers/platform/x86/Makefile
 +++ b/drivers/platform/x86/Makefile
-@@ -4,6 +4,10 @@
+@@ -4,9 +4,13 @@
  # x86 Platform-Specific Drivers
  #
  
 +# ACPI Calls
 +
+ # Windows Management Interface
+ obj-$(CONFIG_WMI_BMOF)		+= wmi-bmof.o
+ 
 +obj-$(CONFIG_ACPI_CALL)		+= acpi_call.o
 +
  # WMI drivers

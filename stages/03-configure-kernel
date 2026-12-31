@@ -69,13 +69,6 @@ case "$KERNEL_LTO" in
         exit 1
         ;;
 esac
-if [ "${KERNEL_AFDO:-none}" != none ]; then
-    scripts/config -e AUTOFDO_CLANG
-    if [ "$KERNEL_AFDO" = train ]; then
-        scripts/config -e PERF_EVENTS
-    fi
-fi
-
 case "$KERNEL_DEBUG_COMPRESSION" in
     none)
         scripts/config -e DEBUG_INFO_COMPRESSED_NONE -d DEBUG_INFO_COMPRESSED_ZLIB -d DEBUG_INFO_COMPRESSED_ZSTD
@@ -96,7 +89,6 @@ scripts/config -d HZ_PERIODIC -d NO_HZ_IDLE -d CONTEXT_TRACKING_FORCE -e NO_HZ_F
 scripts/config -e PREEMPT_BUILD -d PREEMPT_NONE -d PREEMPT_VOLUNTARY -e PREEMPT -e PREEMPT_COUNT -e PREEMPTION -e PREEMPT_DYNAMIC
 scripts/config -d CC_OPTIMIZE_FOR_PERFORMANCE -e CC_OPTIMIZE_FOR_PERFORMANCE_O3
 scripts/config -e SCHED_CLASS_EXT
-scripts/config -e ANDROID_BINDER_IPC_RUST
 scripts/config -e I2C_CHARDEV
 scripts/config -d AMD_PRIVATE_COLOR
 scripts/config -d NOVA_CORE
@@ -122,11 +114,7 @@ scripts/config -d ACPI_TABLE_UPGRADE
 
 make LLVM=1 LLVM_IAS=1 olddefconfig
 
-if [ "${KERNEL_AFDO:-none}" != none ] && ! grep -qx CONFIG_AUTOFDO_CLANG=y .config; then
-    echo "Error: Clang AutoFDO was disabled by Kconfig."
-    exit 1
-fi
-for symbol in EFI MODULE_SIG MODULE_SIG_ALL SYSTEM_TRUSTED_KEYRING BPF_LSM SECURITY_LOCKDOWN_LSM SECURITY_APPARMOR DEBUG_INFO_BTF TCG_TPM TCG_CRB INTEL_IOMMU AMD_IOMMU ANDROID_BINDER_IPC_RUST; do
+for symbol in EFI MODULE_SIG MODULE_SIG_ALL SYSTEM_TRUSTED_KEYRING BPF_LSM SECURITY_LOCKDOWN_LSM SECURITY_APPARMOR DEBUG_INFO_BTF TCG_TPM TCG_CRB INTEL_IOMMU AMD_IOMMU; do
     if ! grep -qx "CONFIG_${symbol}=y" .config; then
         echo "Error: the resolved configuration must enable CONFIG_${symbol}."
         exit 1

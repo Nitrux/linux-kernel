@@ -12,7 +12,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 export DEBIAN_FRONTEND="${DEBIAN_FRONTEND:-noninteractive}"
 export UPSTREAM_FLAVOR="${UPSTREAM_FLAVOR:-cachyos}"
-export UPSTREAM_SUFFIX="${UPSTREAM_SUFFIX:--5}"
+export UPSTREAM_SUFFIX="${UPSTREAM_SUFFIX:--1}"
 export UPSTREAM_BASE_URL="${UPSTREAM_BASE_URL:-https://github.com/CachyOS/linux/releases/download}"
 export KERNEL_VARIANT="${KERNEL_VARIANT:-x86-64-v3}"
 case "$KERNEL_VARIANT" in
@@ -33,25 +33,9 @@ export KERNEL_WORK_DIR="${KERNEL_WORK_DIR:-$ROOT_DIR/work-$BUILD_NAME}"
 export KERNEL_OUTPUT_DIR="${KERNEL_OUTPUT_DIR:-$ROOT_DIR/output-$BUILD_NAME}"
 export KERNEL_LOCALVERSION="${KERNEL_LOCALVERSION:--nitrux${KERNEL_VARIANT_SUFFIX}}"
 export KERNEL_META_PACKAGE="linux-nitrux-amd64${KERNEL_VARIANT_SUFFIX}"
-export KERNEL_PKG_RELEASE="${KERNEL_PKG_RELEASE:-1nitrux2}"
+export KERNEL_PKG_RELEASE="${KERNEL_PKG_RELEASE:-1nitrux1}"
 export KERNEL_MAKE_JOBS="${KERNEL_MAKE_JOBS:-$(nproc)}"
 export KERNEL_LTO="${KERNEL_LTO:-thin}"
-export KERNEL_AFDO="${KERNEL_AFDO:-none}"
-case "$KERNEL_AFDO" in
-    none) ;;
-    train|use)
-        KERNEL_AFDO_PROFILE="$ROOT_DIR/cache/$(cut -d. -f1,2 "$ROOT_DIR/VERSION")-$KERNEL_VARIANT-$KERNEL_LTO.afdo"
-        export KERNEL_AFDO_PROFILE
-        if [ "$KERNEL_AFDO" = use ] && [ ! -s "$KERNEL_AFDO_PROFILE" ]; then
-            echo "Missing AutoFDO profile $KERNEL_AFDO_PROFILE"
-            exit 1
-        fi
-        ;;
-    *)
-        echo "KERNEL_AFDO must be none, train or use"
-        exit 1
-        ;;
-esac
 export KERNEL_DEBUG_COMPRESSION="${KERNEL_DEBUG_COMPRESSION:-none}"
 
 cd "$ROOT_DIR"
