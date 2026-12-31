@@ -252,7 +252,38 @@ owner = (int(env["SUDO_UID"]), int(env["SUDO_GID"])) if (
 def validate(path):
     if not path.stat().st_size:
         sys.exit(f"Empty profile: {path}")
-    subprocess.run([tool, "show", "--sample", path], stdout=subprocess.DEVNULL, check=True)
+    counts = {}
+    # Stream the function dump so large kernel profiles stay out of memory.
+    command = [tool, "show", "--sample", "--detailed-summary", path]
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as proc:
+        for line in proc.stdout:
+            match = re.fullmatch(rb"Total (functions|count):\s*([0-9]+)\s*", line)
+            if match:
+                counts[match[1]] = int(match[2])
+        if proc.wait():
+            sys.exit(f"Cannot read LLVM profile: {path}")
+    if not counts.get(b"functions") or not counts.get(b"count"):
+        sys.exit(f"Missing or zero LLVM function or sample count: {path}")
+    return counts[b"functions"], counts[b"count"]
+
+
+def recordings(info, ancestors):
+    # New merges store the original perf.data paths. Expand older merges by name.
+    if "recordings" in info:
+        paths = info["recordings"]
+        if not isinstance(paths, list) or not paths:
+            sys.exit("Invalid recording list.")
+        yield from paths
+    elif "inputs" in info:
+        if not isinstance(info["inputs"], list) or not info["inputs"]:
+            sys.exit("Invalid merge inputs.")
+        for label in info["inputs"]:
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}", label) or label in ancestors:
+                sys.exit(f"Invalid or circular merge input: {label}")
+            child = json.loads((directory / f"{label}.json").read_text())
+            yield from recordings(child, ancestors | {label})
+    else:
+        yield info["recording"]
 
 
 def digest(path):
@@ -267,12 +298,19 @@ def publish():
                 sys.exit("Duplicate session names.")
             paths = []
             periods = set()
+            seen = set()
             samples = 0
             for session in inputs:
                 info = json.loads((directory / f"{session}.json").read_text())
                 path = directory / f"{session}.afdo"
                 if any(info.get(k) != v for k, v in identity.items()) or info.get("sha256") != digest(path):
                     sys.exit(f"Incompatible build or changed profile: {session}")
+                for recording in recordings(info, {session}):
+                    if not isinstance(recording, str) or not recording:
+                        sys.exit(f"Invalid recording in {session}")
+                    if recording in seen:
+                        sys.exit(f"Overlapping recording in {session}: {recording}")
+                    seen.add(recording)
                 periods.add(info["period"])
                 samples += info["samples"]
                 validate(path)
@@ -280,7 +318,7 @@ def publish():
             if len(periods) != 1:
                 sys.exit("Cannot combine different sampling periods.")
             subprocess.run([tool, "merge", "--sample", *paths, "-o", candidate], check=True)
-            metadata.update(inputs=inputs, samples=samples, period=periods.pop())
+            metadata.update(inputs=inputs, recordings=sorted(seen), samples=samples, period=periods.pop())
         else:
             tmp = Path(env["tmp"])
             shutil.copyfile(tmp / "kernel.afdo", candidate)
@@ -298,8 +336,11 @@ def publish():
                             duration_seconds=int(env["elapsed"]), requested_seconds=int(env["duration"]),
                             interrupted=env["interrupted"] == "true", samples=samples,
                             recording=str(Path(env["recording"]).resolve() / "perf.data"), warnings=warnings)
-            print(f"Samples: {samples}, LLVM warnings: {sum('warning:' in w for w in warnings)}")
-        validate(candidate)
+            print(f"LLVM warnings: {sum('warning:' in w for w in warnings)}")
+        functions, profile_count = validate(candidate)
+        metadata.update(sampled_functions=functions, profile_count=profile_count)
+        print(f"Recorded perf samples: {samples}, LLVM profile count: {profile_count}, "
+              f"sampled functions: {functions}")
         metadata["sha256"] = digest(candidate)
         label = env["name"] or "merged-" + now.strftime("%Y%m%dT%H%M%S%fZ")
         info_file = Path(temp) / "metadata.json"
